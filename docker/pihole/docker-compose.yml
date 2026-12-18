@@ -1,0 +1,47 @@
+# Hardened Pi-hole DNS sinkhole stack
+# Copy .env.example to .env and set a strong PIHOLE_WEB_PASSWORD before deploying.
+
+services:
+  pihole:
+    image: ${PIHOLE_IMAGE:-pihole/pihole:latest}
+    container_name: pihole
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Required to bind privileged port 53 and run FTL under its service user
+      - NET_BIND_SERVICE
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+      - SYS_NICE
+      # Uncomment only if using Pi-hole as your DHCP server:
+      # - NET_ADMIN
+    ports:
+      # Bind to a specific LAN/Tailscale/loopback IP to avoid exposing an open resolver
+      - "${PIHOLE_BIND_IP:-127.0.0.1}:53:53/tcp"
+      - "${PIHOLE_BIND_IP:-127.0.0.1}:53:53/udp"
+      - "${PIHOLE_WEB_BIND_IP:-127.0.0.1}:${PIHOLE_WEB_PORT:-8080}:80/tcp"
+    environment:
+      TZ: ${TZ:-UTC}
+      FTLCONF_webserver_api_password: ${PIHOLE_WEB_PASSWORD:?Set PIHOLE_WEB_PASSWORD in .env}
+      FTLCONF_dns_upstreams: ${PIHOLE_DNS_UPSTREAMS:-1.1.1.1;8.8.8.8}
+    volumes:
+      - ${PIHOLE_CONFIG_PATH:-./etc-pihole}:/etc/pihole
+      # Read-only mount for static dnsmasq overrides managed as code
+      - ${DNSMASQ_CONFIG_PATH:-./etc-dnsmasq.d}:/etc/dnsmasq.d:ro
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "dig +short +norecurse +retry=0 @127.0.0.1 pi.hole >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

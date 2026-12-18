@@ -1,0 +1,50 @@
+# Hardened Jellyfin media server stack
+# Copy .env.example to .env and replace placeholders before deploying.
+
+services:
+  jellyfin:
+    image: ${JELLYFIN_IMAGE:-lscr.io/linuxserver/jellyfin:latest}
+    container_name: jellyfin
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Required by linuxserver.io s6-overlay to drop privileges to PUID/PGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-UTC}
+    volumes:
+      - ${CONFIG_PATH:-./config}:/config
+      # Mounted read-only so the media server cannot modify or delete source media.
+      # Remove ':ro' only if you intentionally write NFO/trickplay files alongside media.
+      - ${MEDIA_PATH}:/media:ro
+    devices:
+      # Hardware-accelerated transcoding (Intel/AMD VA-API)
+      - /dev/dri:/dev/dri
+    # Optional: pass host video/render group IDs if /dev/dri permissions require it
+    # group_add:
+    #   - "${VIDEO_GID:-44}"
+    #   - "${RENDER_GID:-109}"
+    ports:
+      # Bind explicitly to loopback or a trusted LAN/Tailscale interface to avoid UFW bypass
+      - "${HOST_BIND_IP:-127.0.0.1}:${JELLYFIN_PORT:-8096}:8096"
+    pids_limit: 512
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8096/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

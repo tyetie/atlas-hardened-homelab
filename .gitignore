@@ -1,0 +1,17 @@
+# Secrets & Environment Files
+.env
+*.env
+!.env.example
+config.json
+!config.example.json
+
+# Keys & Certs
+*.pem
+*.key
+*.crt
+id_ed25519*
+
+# Live Data & Logs
+data/
+logs/
+*.db

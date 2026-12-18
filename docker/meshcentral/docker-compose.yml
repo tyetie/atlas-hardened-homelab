@@ -1,0 +1,97 @@
+# Hardened MeshCentral remote management stack
+# Copy .env.example to .env and config.example.json to data/config.json before deploying.
+
+networks:
+  # Isolated backend network: MongoDB has no external network access
+  meshcentral-db-net:
+    internal: true
+  # Frontend network used only by MeshCentral
+  meshcentral-front-net:
+    internal: false
+
+services:
+  mongodb:
+    image: ${MONGO_IMAGE:-mongo:latest}
+    container_name: meshcentral-db
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    networks:
+      - meshcentral-db-net
+    volumes:
+      - ${MONGO_DATA_PATH:-./mongodb_data}:/data/db
+    environment:
+      - MONGO_INITDB_DATABASE=${MONGO_DB_NAME:-meshcentral}
+      # For fresh deployments, enable MongoDB authentication and update mongoDb URI in config.json:
+      # - MONGO_INITDB_ROOT_USERNAME=${MONGO_ROOT_USER}
+      # - MONGO_INITDB_ROOT_PASSWORD=${MONGO_ROOT_PASSWORD}
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand('ping').ok\" | grep -q 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  meshcentral:
+    image: ${MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:latest}
+    container_name: meshcentral
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      # Required to bind port 443 inside the container and manage data volume ownership
+      - NET_BIND_SERVICE
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - meshcentral-db-net
+      - meshcentral-front-net
+    ports:
+      # Bind explicitly to loopback or a private LAN/Tailscale IP to avoid UFW firewall bypass
+      - "${HOST_BIND_IP:-127.0.0.1}:${MESHCENTRAL_PORT:-4430}:443"
+    environment:
+      - TZ=${TZ:-UTC}
+      - HOSTNAME=${MESHCENTRAL_HOSTNAME:-atlas.<tailnet>.ts.net}
+      - REVERSE_PROXY=${MESHCENTRAL_REVERSE_PROXY:-false}
+      - IFRAME=${MESHCENTRAL_IFRAME:-false}
+    volumes:
+      # MeshCentral stores certs, agent builds, and config.json here; restrict host perms (chmod 600 config.json)
+      - ${MESHCENTRAL_DATA_PATH:-./data}:/opt/meshcentral/meshcentral-data
+      - ${MESHCENTRAL_FILES_PATH:-./user_files}:/opt/meshcentral/meshcentral-files
+    pids_limit: 256
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"const net=require('net');const s=net.connect(443,'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),3000)\"",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

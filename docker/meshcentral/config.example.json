@@ -1,0 +1,66 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Ylianst/MeshCentral/master/meshcentral-config-schema.json",
+  "settings": {
+    "plugins": {
+      "enabled": false
+    },
+    "cert": "atlas.<tailnet>.ts.net",
+    "allowServerAddress": [
+      "<LAN_IP>",
+      "<TAILSCALE_IP>"
+    ],
+    "minPassLength": 12,
+    "maxInvalidLogins": {
+      "count": 5,
+      "time": 10,
+      "coolofftime": 15
+    },
+    "WANonly": true,
+    "_LANonly": true,
+    "_sessionKey": "<CHANGE_ME_SESSION_KEY>",
+    "port": 443,
+    "_aliasPort": 443,
+    "redirPort": 80,
+    "_redirAliasPort": 80,
+    "AgentPong": 300,
+    "tlsOffload": false,
+    "_trustedProxy": "",
+    "SelfUpdate": false,
+    "AllowFraming": false,
+    "WebRTC": false,
+    "mongoDb": "mongodb://mongodb:27017/meshcentral",
+    "_postgres": {
+      "host": "",
+      "port": "",
+      "user": "",
+      "password": "",
+      "database": ""
+    },
+    "_mariaDB": {
+      "host": "",
+      "port": "",
+      "user": "",
+      "password": "",
+      "database": ""
+    }
+  },
+  "domains": {
+    "": {
+      "_title": "Home Management",
+      "_title2": "Servername",
+      "minify": false,
+      "NewAccounts": false,
+      "localSessionRecording": true,
+      "_userNameIsEmail": true,
+      "certUrl": "https://atlas.<tailnet>.ts.net:443/",
+      "loginKey": "<CHANGE_ME_LOGIN_KEY>",
+      "allowedOrigin": true
+    }
+  },
+  "_letsencrypt": {
+    "__comment__": "Requires Let's Encrypt validation; use Tailscale HTTPS certs or a reverse proxy where possible.",
+    "_email": "admin@example.com",
+    "_names": "mesh.example.com",
+    "production": false
+  }
+}

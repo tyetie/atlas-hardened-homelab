@@ -1,0 +1,315 @@
+---
+# Hardened Ubuntu Docker Host Playbook (Idempotent)
+#
+# Usage (example):
+#   cp inventory.example.ini inventory.ini
+#   ansible-playbook -i inventory.ini harden-ubuntu.yml --check --diff
+#   ansible-playbook -i inventory.ini harden-ubuntu.yml
+#
+# WARNING: Verify SSH public-key login works before running this playbook, as it
+# disables root login and password authentication.
+#
+# Note on Docker + UFW: Published container ports bound to 0.0.0.0 can bypass
+# UFW via Docker's iptables rules. Bind Compose ports to 127.0.0.1 or a
+# specific private/Tailscale interface (as done in ../docker/*).
+
+- name: Harden Ubuntu Docker host
+  hosts: docker_hosts
+  become: true
+  gather_facts: true
+
+  vars:
+    # Network scope
+    lan_cidr: "192.168.1.0/24"
+    tailscale_interface: "tailscale0"
+    tailscale_cidr: "100.64.0.0/10"
+
+    # SSH hardening
+    ssh_port: 22
+    ssh_admin_user: "{{ ansible_user | default(lookup('env', 'USER')) }}"
+    verify_ssh_authorized_keys: true
+    # Set to a list of usernames to explicitly restrict SSH login (empty = omit)
+    ssh_allow_users: []
+
+    # Local service ports allowed through UFW (scoped to LAN / Tailscale)
+    ufw_lan_services:
+      - { port: "53", proto: "tcp", comment: "Pi-hole DNS (TCP)" }
+      - { port: "53", proto: "udp", comment: "Pi-hole DNS (UDP)" }
+      - { port: "8080", proto: "tcp", comment: "Pi-hole Web UI" }
+      - { port: "8096", proto: "tcp", comment: "Jellyfin Web UI" }
+      - { port: "4430", proto: "tcp", comment: "MeshCentral Web UI" }
+
+    # Unattended upgrades
+    unattended_auto_reboot: false
+    unattended_auto_reboot_time: "03:00"
+
+    # systemd-resolved (set upstream DNS servers for /run/systemd/resolve/resolv.conf)
+    resolved_fallback_dns: "1.1.1.1 8.8.8.8"
+
+    # Docker daemon hardening
+    docker_daemon_config:
+      log-driver: "json-file"
+      log-opts:
+        max-size: "10m"
+        max-file: "3"
+      live-restore: true
+      no-new-privileges: true
+      userland-proxy: false
+
+  pre_tasks:
+    - name: Verify target host is Ubuntu
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == "Ubuntu"
+        fail_msg: "This playbook is designed for Ubuntu hosts."
+
+    - name: Check that SSH authorized_keys exists for admin user
+      ansible.builtin.stat:
+        path: "/home/{{ ssh_admin_user }}/.ssh/authorized_keys"
+      register: ssh_authorized_keys_stat
+      when:
+        - verify_ssh_authorized_keys | bool
+        - not ansible_check_mode
+
+    - name: Guard against SSH lockout before disabling password auth
+      ansible.builtin.assert:
+        that:
+          - ssh_authorized_keys_stat.stat.exists
+          - ssh_authorized_keys_stat.stat.size > 0
+        fail_msg: >-
+          /home/{{ ssh_admin_user }}/.ssh/authorized_keys is missing or empty.
+          Add your SSH public key first, or override verify_ssh_authorized_keys=false.
+      when:
+        - verify_ssh_authorized_keys | bool
+        - not ansible_check_mode
+
+  tasks:
+    # -------------------------------------------------------------------------
+    # 1. UFW Firewall (default-deny incoming; SSH + scoped local services only)
+    # -------------------------------------------------------------------------
+    - name: Install UFW
+      ansible.builtin.apt:
+        name: ufw
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Set UFW default incoming policy to deny
+      community.general.ufw:
+        direction: incoming
+        default: deny
+
+    - name: Set UFW default outgoing policy to allow
+      community.general.ufw:
+        direction: outgoing
+        default: allow
+
+    - name: Allow rate-limited SSH from LAN CIDR
+      community.general.ufw:
+        rule: limit
+        port: "{{ ssh_port | string }}"
+        proto: tcp
+        src: "{{ lan_cidr }}"
+        comment: "SSH from LAN (rate-limited)"
+
+    - name: Allow SSH over Tailscale interface
+      community.general.ufw:
+        rule: allow
+        interface: "{{ tailscale_interface }}"
+        direction: in
+        port: "{{ ssh_port | string }}"
+        proto: tcp
+        comment: "SSH over Tailscale"
+
+    - name: Allow required local services from LAN CIDR
+      community.general.ufw:
+        rule: allow
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+        src: "{{ lan_cidr }}"
+        comment: "{{ item.comment }} (LAN)"
+      loop: "{{ ufw_lan_services }}"
+
+    - name: Allow required local services over Tailscale interface
+      community.general.ufw:
+        rule: allow
+        interface: "{{ tailscale_interface }}"
+        direction: in
+        port: "{{ item.port }}"
+        proto: "{{ item.proto }}"
+        comment: "{{ item.comment }} (Tailscale)"
+      loop: "{{ ufw_lan_services }}"
+
+    - name: Enable UFW firewall with logging
+      community.general.ufw:
+        state: enabled
+        logging: "on"
+
+    # -------------------------------------------------------------------------
+    # 2. SSH Hardening (key-only auth, no root login, no password auth)
+    # -------------------------------------------------------------------------
+    - name: Ensure SSH drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # Named 00-hardening.conf because OpenSSH uses first-match-wins; this ensures
+    # our settings override cloud-init's 50-cloud-init.conf on Ubuntu.
+    - name: Write hardened SSH drop-in configuration
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          # Managed by Ansible (harden-ubuntu.yml)
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitEmptyPasswords no
+          PubkeyAuthentication yes
+          AuthenticationMethods publickey
+          MaxAuthTries 3
+          LoginGraceTime 30
+          X11Forwarding no
+          AllowAgentForwarding no
+          ClientAliveInterval 300
+          ClientAliveCountMax 2
+          {% if ssh_allow_users | length > 0 %}
+          AllowUsers {{ ssh_allow_users | join(' ') }}
+          {% endif %}
+      register: ssh_hardening_dropin
+      notify: Reload ssh
+
+    - name: Validate full SSH daemon configuration before reload
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+      when:
+        - ssh_hardening_dropin.changed
+        - not ansible_check_mode
+
+    # -------------------------------------------------------------------------
+    # 3. Unattended Upgrades (automatic security patches)
+    # -------------------------------------------------------------------------
+    - name: Install unattended-upgrades and apt-listchanges
+      ansible.builtin.apt:
+        name:
+          - unattended-upgrades
+          - apt-listchanges
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Configure automatic APT update and upgrade intervals
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Download-Upgradeable-Packages "1";
+          APT::Periodic::AutocleanInterval "7";
+          APT::Periodic::Unattended-Upgrade "1";
+
+    - name: Configure local unattended-upgrades security policy
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52unattended-upgrades-local
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          // Managed by Ansible (harden-ubuntu.yml)
+          Unattended-Upgrade::Allowed-Origins {
+              "${distro_id}:${distro_codename}-security";
+              "${distro_id}ESMApps:${distro_codename}-apps-security";
+              "${distro_id}ESM:${distro_codename}-infra-security";
+          };
+          Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+          Unattended-Upgrade::Remove-New-Unused-Dependencies "true";
+          Unattended-Upgrade::Remove-Unused-Dependencies "true";
+          Unattended-Upgrade::Automatic-Reboot "{{ 'true' if unattended_auto_reboot else 'false' }}";
+          Unattended-Upgrade::Automatic-Reboot-Time "{{ unattended_auto_reboot_time }}";
+
+    - name: Ensure unattended-upgrades service is enabled and running
+      ansible.builtin.service:
+        name: unattended-upgrades
+        state: started
+        enabled: true
+
+    # -------------------------------------------------------------------------
+    # 4. Docker Daemon Hardening (/etc/docker/daemon.json)
+    # -------------------------------------------------------------------------
+    - name: Check whether Docker daemon binary is installed
+      ansible.builtin.stat:
+        path: /usr/bin/dockerd
+      register: dockerd_stat
+
+    - name: Ensure /etc/docker directory exists
+      ansible.builtin.file:
+        path: /etc/docker
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write hardened Docker daemon configuration
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        owner: root
+        group: root
+        mode: "0644"
+        content: "{{ docker_daemon_config | to_nice_json }}\n"
+      notify: Restart docker
+
+    # -------------------------------------------------------------------------
+    # 5. Disable systemd-resolved DNSStubListener (frees port 53 for Pi-hole)
+    # -------------------------------------------------------------------------
+    - name: Ensure systemd-resolved drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Disable DNSStubListener on port 53
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/10-disable-stub.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (harden-ubuntu.yml)
+          # Frees port 53/tcp and 53/udp so Pi-hole can bind cleanly.
+          [Resolve]
+          DNS={{ resolved_fallback_dns }}
+          DNSStubListener=no
+      notify: Restart systemd-resolved
+
+    - name: Point /etc/resolv.conf to systemd-resolved upstream file
+      ansible.builtin.file:
+        src: /run/systemd/resolve/resolv.conf
+        dest: /etc/resolv.conf
+        state: link
+        force: true
+
+  handlers:
+    - name: Reload ssh
+      ansible.builtin.service:
+        name: ssh
+        state: reloaded
+
+    - name: Restart docker
+      ansible.builtin.service:
+        name: docker
+        state: restarted
+      when: dockerd_stat.stat.exists
+
+    - name: Restart systemd-resolved
+      ansible.builtin.service:
+        name: systemd-resolved
+        state: restarted
