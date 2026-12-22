@@ -53,6 +53,16 @@ flowchart LR
 | **Network / Zero-Trust** | Remote Access Boundary | External access routes through Tailscale / Tailscale Funnel (`atlas.<tailnet>.ts.net`) rather than exposing raw host ports to the public internet |
 | **CI/CD Scanning** | Automated IaC & Secret Gates | `.github/workflows/security-scan.yml` runs `aquasecurity/trivy-action@v0.36.0` on every push and PR to `main` in parallel `config` and `fs` (`secret`) modes, failing on `HIGH` or `CRITICAL` findings |
 
+## Automated Encrypted Backups & Disaster Recovery
+
+To ensure rapid recovery without backing up regenerable OS or container image layers, `atlas` runs automated nightly backups to a local NAS target using **Restic** over **SFTP**, orchestrated by `systemd`:
+
+* **Least-Privilege Transport:** Connects to the NAS via a dedicated, SFTP-only backup account restricted to the backup directory using passwordless `ed25519` SSH key authentication.
+* **Pre-Backup Database & State Hooks:** Before snapshotting, `/usr/local/sbin/atlas-backup.sh` creates a clean live `mongodump` archive of MeshCentral's MongoDB, exports custom Wazuh rules (`local_rules.xml`) and Discord integration scripts, and generates rebuild manifests (`apt-mark showmanual` and container inventory).
+* **Encrypted, Deduplicated Snapshots:** Backs up Docker Compose stacks, host hardening configs (`/etc/ufw`, `/etc/ssh`, `/etc/fail2ban`, `/var/ossec/etc/ossec.conf`, `/etc/systemd/system`), and staging dumps while excluding high-churn caches, transcodes, logs, and raw live database files.
+* **Retention, Verification & Alerting:** Scheduled nightly at 03:00 via `atlas-backup.timer` (`Persistent=true`), applying a `7 daily / 4 weekly / 6 monthly` prune policy, running automated `restic check --read-data-subset=5%` integrity verification, and posting color-coded success/failure embeds to a dedicated Discord webhook.
+* **Restore-Tested:** Verified end-to-end by decrypting and restoring `/var/ossec/etc/ossec.conf` from the NAS snapshot while preserving original file ownership and permissions.
+
 ## Services & Monitoring
 
 | Service | Deployment | Purpose & Security Controls |
