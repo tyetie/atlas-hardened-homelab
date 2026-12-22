@@ -53,6 +53,12 @@ flowchart LR
 | **Network / Zero-Trust** | Remote Access Boundary | External access routes through Tailscale / Tailscale Funnel (`atlas.<tailnet>.ts.net`) rather than exposing raw host ports to the public internet |
 | **CI/CD Scanning** | Automated IaC & Secret Gates | `.github/workflows/security-scan.yml` runs `aquasecurity/trivy-action@v0.36.0` on every push and PR to `main` in parallel `config` and `fs` (`secret`) modes, failing on `HIGH` or `CRITICAL` findings |
 
+## Services & Monitoring
+
+| Service | Deployment | Purpose & Security Controls |
+| :--- | :--- | :--- |
+| **Wazuh SIEM** | Single-node Docker Compose + Host Agent | Centralized log monitoring, File Integrity Monitoring (FIM) with `<ignore>` noise tuning for high-churn database directories, and custom Python webhook alerting (`custom-discord`) to Discord for Level 7+ alerts. |
+
 ## Repository Structure
 
 ```text
