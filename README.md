@@ -59,6 +59,24 @@ flowchart LR
 | :--- | :--- | :--- |
 | **Wazuh SIEM** | Single-node Docker Compose + Host Agent | Centralized log monitoring, File Integrity Monitoring (FIM) with `<ignore>` noise tuning for high-churn database directories, and custom Python webhook alerting (`custom-discord`) to Discord for Level 7+ alerts. |
 
+### Wazuh SIEM Alerting & FIM Tuning (Sanitized)
+
+```xml
+<!-- Manager: config/wazuh_cluster/wazuh_manager.conf (inside first <ossec_config>) -->
+<integration>
+  <name>custom-discord</name>
+  <hook_url>[https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN](https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_WEBHOOK_TOKEN)</hook_url>
+  <level>7</level>
+  <alert_format>json</alert_format>
+</integration>
+```
+
+```xml
+<!-- Host Agent: /var/ossec/etc/ossec.conf (inside <syscheck>) -->
+<!-- Suppress recurring FIM false positives from high-churn container database files -->
+<ignore>/path/to/docker/meshcentral/mongodb_data</ignore>
+```
+
 ## Repository Structure
 
 ```text
